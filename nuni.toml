@@ -1,0 +1,4 @@
+[project]
+name = "nuni/uuid"
+nuni = "0.1.0-alpha.4"
+exposed = ["Uuid"]

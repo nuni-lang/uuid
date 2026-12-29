@@ -1,0 +1,158 @@
+module Uuid exposing
+    ( Uuid, ordered, random
+    , toString, fromString, toBytes, fromBytes
+    )
+
+{-| Names for things that a program can give by itself, without asking a database, and that no other program gives too.
+
+    import Uuid exposing (Uuid)
+
+    type alias Order =
+        { id : Uuid, item : String }
+
+    order : String -> Order
+    order item =
+        { id = Uuid.ordered (), item = item }
+
+In JSON it is a text, as `"0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c47"`, and so it is for a column `uuid` of PostgreSQL.
+
+
+# Making one
+
+@docs Uuid, ordered, random
+
+
+# As text and as bytes
+
+@docs toString, fromString, toBytes, fromBytes
+
+-}
+
+import Bitwise
+import Bytes exposing (Bytes)
+import Codec exposing (Decode, Encode)
+import Duration
+import Instant
+import Random
+
+
+{-| 128 bits. The order is that of the text, which for `ordered` ones is that of the time they were made.
+-}
+type Uuid
+    = Uuid Bytes
+    deriving (Eq, Ord)
+
+
+instance Encode Uuid where
+    encode id to =
+        Codec.encode (toString id) to
+
+
+instance Decode Uuid where
+    decode r =
+        Codec.check (\text -> Result.fromMaybe "expected a UUID, as 0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c47" (fromString text)) r
+
+
+{-| One that begins with the time, for the keys of a database: new rows go to the end of its index and not all over it. This is version 7.
+
+The time is exact to the microsecond. Two of the same microsecond may be in any order, and so may those of computers whose clocks differ.
+
+-}
+ordered : () -> Uuid
+ordered _ =
+    let
+        time =
+            Instant.now () |> Instant.toUnix |> Duration.inWholeMicroseconds
+
+        -- The part of a millisecond, in the 12 bits that the standard has for it.
+        part =
+            modBy 1000 time * 4096 // 1000
+    in
+    Bytes.concat [ big 6 (time // 1000), big 2 part, Random.bytes 8 ] |> marked 7
+
+
+{-| One of nothing but chance, for what must not tell when it was made. This is version 4.
+
+It is hard to guess, but seen in addresses and logs. What opens a door, such as the key of a session, is better `Random.bytes 32`.
+
+-}
+random : () -> Uuid
+random _ =
+    marked 4 (Random.bytes 16)
+
+
+{-| A number as so many bytes, the greatest first.
+-}
+big : Int -> Int -> Bytes
+big width number =
+    List.range 1 width
+        |> List.map (\at -> Bitwise.and 255 (Bitwise.shiftRightBy (8 * (width - at)) number))
+        |> Bytes.fromList
+
+
+{-| Puts in the version, and the two bits that all UUIDs of the standard have.
+-}
+marked : Int -> Bytes -> Uuid
+marked version bytes =
+    let
+        low bits at =
+            Bytes.get at bytes |> Maybe.withDefault 0 |> modBy bits
+    in
+    Uuid
+        (Bytes.concat
+            [ Bytes.slice 0 6 bytes
+            , Bytes.fromList [ version * 16 + low 16 6 ]
+            , Bytes.slice 7 8 bytes
+            , Bytes.fromList [ 128 + low 64 8 ]
+            , Bytes.slice 9 16 bytes
+            ]
+        )
+
+
+{-| In the usual form, with small letters.
+
+    Uuid.toString id
+        == "0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c47"
+
+-}
+toString : Uuid -> String
+toString (Uuid bytes) =
+    let
+        part from to =
+            Bytes.toHex (Bytes.slice from to bytes)
+    in
+    String.join "-" [ part 0 4, part 4 6, part 6 8, part 8 10, part 10 16 ]
+
+
+{-| Reads the usual form, of any version, also with large letters. Others, as with braces or without hyphens, are `Nothing`.
+-}
+fromString : String -> Maybe Uuid
+fromString text =
+    case String.split "-" text |> List.map Bytes.fromHex of
+        [ Just a, Just b, Just c, Just d, Just e ] ->
+            if List.map Bytes.width [ a, b, c, d, e ] == [ 4, 2, 2, 2, 6 ] then
+                Just (Uuid (Bytes.concat [ a, b, c, d, e ]))
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+{-| Its 16 bytes.
+-}
+toBytes : Uuid -> Bytes
+toBytes (Uuid bytes) =
+    bytes
+
+
+{-| Of 16 bytes, whatever they are.
+-}
+fromBytes : Bytes -> Maybe Uuid
+fromBytes bytes =
+    if Bytes.width bytes == 16 then
+        Just (Uuid bytes)
+
+    else
+        Nothing

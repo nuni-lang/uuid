@@ -1,0 +1,230 @@
+module UuidTest exposing (codec, made, order, text)
+
+import Bitwise
+import Bytes
+import Duration
+import Expect
+import Instant
+import Json
+import Set
+import Test exposing (Test, describe, test)
+import Uuid exposing (Uuid)
+
+
+one : String
+one =
+    "0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c47"
+
+
+bytes : List Int
+bytes =
+    [ 0x01, 0x90, 0xC6, 0xA4, 0x7E, 0x1B, 0x7C, 0x3F, 0x9A, 0x52, 0x3D, 0x1F, 0x0E, 0x8B, 0x6C, 0x47 ]
+
+
+again : String -> Maybe String
+again given =
+    Uuid.fromString given |> Maybe.map Uuid.toString
+
+
+text : Test
+text =
+    describe "text and bytes"
+        [ test "are read and written" <| \_ -> Expect.equal (Just one) (again one)
+        , test "are the same bytes" <| \_ -> Uuid.fromString one |> Maybe.map (Uuid.toBytes >> Bytes.toList) |> Expect.equal (Just bytes)
+        , test "of bytes" <| \_ -> Uuid.fromBytes (Bytes.fromList bytes) |> Maybe.map Uuid.toString |> Expect.equal (Just one)
+        , test "are read with large letters" <| \_ -> Expect.equal (Just one) (again (String.toUpper one))
+        , test "are of any version, also none" <|
+            \_ ->
+                let
+                    others =
+                        [ "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff", "6ba7b810-9dad-11d1-80b4-00c04fd430c8" ]
+                in
+                List.filterMap again others |> Expect.equal others
+        , test "need 16 bytes" <| \_ -> List.map (\n -> Uuid.fromBytes (Bytes.fromList (List.repeat n 1)) /= Nothing) [ 0, 15, 16, 17 ] |> Expect.equal [ False, False, True, False ]
+        , test "in another form are nothing" <| \_ -> List.filter (\given -> again given /= Nothing) wrong |> Expect.equal []
+        ]
+
+
+wrong : List String
+wrong =
+    [ ""
+    , "-"
+    , "----"
+    , "0190c6a47e1b7c3f9a523d1f0e8b6c47"
+    , "{" ++ one ++ "}"
+    , "urn:uuid:" ++ one
+    , " " ++ one
+    , one ++ "\n"
+    , one ++ "-"
+    , "-" ++ one
+    , one ++ "00"
+    , String.dropRight 1 one
+    , String.dropRight 2 one
+    , "0190c6a47e1b-7c3f-9a52-3d1f-0e8b6c47"
+    , "0190c6a4-7e1b-7c3f-9a523d1f-0e8b6c47"
+    , "0190c6a4_7e1b_7c3f_9a52_3d1f0e8b6c47"
+    , "0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c4g"
+    , "0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c 7"
+    , "+190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c47"
+    , "0x90c6a4-7e1b-7c3f-9a52-3d1f0e8b6c47"
+    , "0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c\u{0000}7"
+    , "0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c４７"
+    , "0190c6a4–7e1b–7c3f–9a52–3d1f0e8b6c47"
+    ]
+
+
+many : (() -> Uuid) -> List Uuid
+many make =
+    List.range 1 20000 |> List.map (\_ -> make ())
+
+
+byteOf : Int -> Uuid -> Int
+byteOf at id =
+    Uuid.toBytes id |> Bytes.get at |> Maybe.withDefault -1
+
+
+{-| The version, and the two bits behind it.
+-}
+marks : Uuid -> ( Int, Int )
+marks id =
+    ( byteOf 6 id // 16, byteOf 8 id // 64 )
+
+
+{-| Which bits were 1 in one of them and 0 in another, for each byte.
+-}
+changing : List Uuid -> List Int
+changing ids =
+    List.range 0 15
+        |> List.map
+            (\at ->
+                let
+                    found =
+                        List.map (byteOf at) ids
+                in
+                Bitwise.xor (List.foldl Bitwise.or 0 found) (List.foldl Bitwise.and 255 found)
+            )
+
+
+milliseconds : Uuid -> Int
+milliseconds id =
+    Uuid.toBytes id |> Bytes.slice 0 6 |> Bytes.toList |> List.foldl (\byte sum -> sum * 256 + byte) 0
+
+
+now : () -> Int
+now _ =
+    Instant.now () |> Instant.toUnix |> Duration.inWholeMicroseconds
+
+
+made : Test
+made =
+    describe "20,000 new ones"
+        [ test "are of their version" <|
+            \_ -> ( Set.fromList (List.map marks (many Uuid.random)), Set.fromList (List.map marks (many Uuid.ordered)) ) |> Expect.equal ( Set.fromList [ ( 4, 2 ) ], Set.fromList [ ( 7, 2 ) ] )
+        , test "are all different" <|
+            \_ -> ( Set.size (Set.fromList (List.map Uuid.toString (many Uuid.random))), Set.size (Set.fromList (List.map Uuid.toString (many Uuid.ordered))) ) |> Expect.equal ( 20000, 20000 )
+        , test "have chance in every other bit" <|
+            \_ -> changing (many Uuid.random) |> Expect.equal [ 255, 255, 255, 255, 255, 255, 15, 255, 63, 255, 255, 255, 255, 255, 255, 255 ]
+        , test "have no byte twice" <|
+            \_ ->
+                let
+                    ids =
+                        many Uuid.random
+
+                    isTwice at =
+                        List.all (\id -> modBy 16 (byteOf at id) == modBy 16 (byteOf (at + 1) id)) ids
+                in
+                List.filter isTwice (List.range 0 14) |> Expect.equal []
+        , test "have chance behind the time" <|
+            \_ -> changing (many Uuid.ordered) |> List.drop 8 |> Expect.equal [ 63, 255, 255, 255, 255, 255, 255, 255 ]
+        ]
+
+
+order : Test
+order =
+    describe "ordered ones"
+        [ test "have the time, to the microsecond" <|
+            \_ ->
+                let
+                    before =
+                        now ()
+
+                    id =
+                        Uuid.ordered ()
+
+                    after =
+                        now ()
+
+                    part =
+                        modBy 16 (byteOf 6 id) * 256 + byteOf 7 id
+
+                    -- Rounded down to one of 4096 parts of a millisecond, so up to a microsecond early.
+                    time =
+                        milliseconds id * 1000 + part * 1000 // 4096
+                in
+                Expect.equal True (before - 1 <= time && time <= after)
+        , test "are later than those of a microsecond before" <|
+            \_ ->
+                List.range 1 5000
+                    |> List.filter
+                        (\_ ->
+                            let
+                                first =
+                                    Uuid.ordered ()
+
+                                _ =
+                                    waited (now ())
+
+                                second =
+                                    Uuid.ordered ()
+                            in
+                            first >= second || Uuid.toString first >= Uuid.toString second
+                        )
+                    |> Expect.equal []
+        , test "are compared as their text, byte by byte" <|
+            \_ ->
+                List.filterMap Uuid.fromString [ "ff000000-0000-0000-0000-000000000000", "7f000000-0000-0000-0000-0000000000ff", "80000000-0000-0000-0000-000000000000" ]
+                    |> List.sort
+                    |> List.map (Uuid.toString >> String.left 2)
+                    |> Expect.equal [ "7f", "80", "ff" ]
+        ]
+
+
+{-| Goes on until the clock says something else.
+-}
+waited : Int -> Int
+waited from =
+    let
+        time =
+            now ()
+    in
+    if time > from + 1 then
+        time
+
+    else
+        waited from
+
+
+type alias Order =
+    { id : Uuid, item : String }
+
+
+codec : Test
+codec =
+    describe "JSON"
+        [ test "is a text" <| \_ -> Uuid.fromString one |> Maybe.map Json.encode |> Expect.equal (Just ("\"" ++ one ++ "\""))
+        , test "is read" <| \_ -> read ("{\"id\":\"" ++ one ++ "\",\"item\":\"tea\"}") |> Expect.equal (Ok one)
+        , test "says what is wrong, and where" <|
+            \_ -> List.map read [ "{\"id\":\"7\",\"item\":\"tea\"}", "{\"item\":\"tea\"}" ] |> List.map (Result.toMaybe) |> Expect.equal [ Nothing, Nothing ]
+        , test "names the field" <|
+            \_ -> read "{\"id\":\"7\",\"item\":\"tea\"}" |> Expect.equal (Err "id: expected a UUID, as 0190c6a4-7e1b-7c3f-9a52-3d1f0e8b6c47")
+        ]
+
+
+read : String -> Result String String
+read given =
+    let
+        order_ : Result Json.Error Order
+        order_ =
+            Json.decode given
+    in
+    order_ |> Result.map (\found -> Uuid.toString found.id) |> Result.mapError Json.errorToString
