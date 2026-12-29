@@ -24,7 +24,8 @@ main =
 
 It writes `{"id":"01a2c34a-a399-7b80-b418-f4da43760a17","item":"tea"}`, with another `id` each time.
 
-- **`Uuid.ordered ()`** begins with the time, so that new rows go to the end of a database's index and not all over it. It is version 7.
+- **`Uuid.ordered ()`** begins with the time, so that new rows go to the end of a database's index and not all over it. It is version 7. It is no reliable
+  order: two of the same microsecond may be in any, and clocks differ.
 - **`Uuid.random ()`** is nothing but chance, for what must not tell when it was made. It is version 4.
 
 A `Uuid` goes into JSON and into a column `uuid` of PostgreSQL as it is, and comes back as one.

@@ -3,7 +3,8 @@ module Uuid exposing
     , toString, fromString, toBytes, fromBytes
     )
 
-{-| Names for things that a program can give by itself, without asking a database, and that no other program gives too.
+{-| Names for things that a program can give by itself, without asking a database. That another program gives the same one is possible, but so
+unlikely that no program has to think of it.
 
     import Uuid exposing (Uuid)
 
@@ -36,7 +37,7 @@ import Instant
 import Random
 
 
-{-| 128 bits. The order is that of the text, which for `ordered` ones is that of the time they were made.
+{-| 128 bits. The order is that of the text.
 -}
 type Uuid
     = Uuid Bytes
@@ -55,7 +56,10 @@ instance Decode Uuid where
 
 {-| One that begins with the time, for the keys of a database: new rows go to the end of its index and not all over it. This is version 7.
 
-The time is exact to the microsecond. Two of the same microsecond may be in any order, and so may those of computers whose clocks differ.
+It is **no reliable order**: two of the same microsecond may be in any, clocks of computers differ, and a clock may be set back. To go through rows in the
+order they came, have the database number them.
+
+As all functions that take `()` it makes a new one each time it is called, so a name for one at the top of a module is always the same one.
 
 -}
 ordered : () -> Uuid
@@ -128,16 +132,21 @@ toString (Uuid bytes) =
 -}
 fromString : String -> Maybe Uuid
 fromString text =
-    case String.split "-" text |> List.map Bytes.fromHex of
-        [ Just a, Just b, Just c, Just d, Just e ] ->
-            if List.map Bytes.width [ a, b, c, d, e ] == [ 4, 2, 2, 2, 6 ] then
-                Just (Uuid (Bytes.concat [ a, b, c, d, e ]))
+    -- What is sent to a server may be long, so it is not taken apart before its width is right.
+    if Bytes.width (Bytes.fromString text) /= 36 then
+        Nothing
 
-            else
+    else
+        case String.split "-" text |> List.map Bytes.fromHex of
+            [ Just a, Just b, Just c, Just d, Just e ] ->
+                if List.map Bytes.width [ a, b, c, d, e ] == [ 4, 2, 2, 2, 6 ] then
+                    Just (Uuid (Bytes.concat [ a, b, c, d, e ]))
+
+                else
+                    Nothing
+
+            _ ->
                 Nothing
-
-        _ ->
-            Nothing
 
 
 {-| Its 16 bytes.
